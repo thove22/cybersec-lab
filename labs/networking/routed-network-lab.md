@@ -1,127 +1,29 @@
-# Lab 01 -- Network Fundamentals: How Does a Website Request Reach Its Destination?
+# Lab: Building and Capturing a Routed Multi-Subnet Network
 
 ## Overview
 
-This lab traces the path of a web request from a user's browser to a web server sitting on a completely different subnet. We start with the theory (what each protocol does and why it matters), then build a multi-subnet network in Cisco Packet Tracer, wire up the addressing, configure routing between internal networks and an external network, set up DNS and HTTP, and finish by opening `http://internalweb.com` in a browser to prove the whole chain works.
+This lab builds, from scratch in Cisco Packet Tracer, the full journey a web request takes across a routed network, then captures that traffic to show why plain HTTP is unsafe. It is the hands-on companion to the network-fundamentals notes in `docs/networking/`; if the terms below (subnets, gateways, ARP, DNS, static routes) are unfamiliar, read those first.
 
-By the end you should be able to:
+You will wire three internal subnets to a central router, add a second router for an "external" network, configure IP addressing, enable inter-subnet and external routing with static routes, stand up DNS and HTTP, open the site by name from a browser, and finally intercept the traffic both in Packet Tracer's Simulation Mode and, for real packets, in Wireshark.
 
-- Trace how a packet crosses subnets to reach a remote host.
-- Explain what ARP, DHCP, DNS, TCP and UDP do in that journey.
-- Build and configure a routed topology from scratch in Packet Tracer.
-- Set up static routes between two routers and verify end-to-end connectivity.
+What you need:
 
----
+- Cisco Packet Tracer (any recent version).
+- Optionally, a Linux host with Wireshark and `curl` for the real-traffic capture in the final section.
 
-## 1. Why networking matters in cybersecurity
-
-Every attack, defense, and forensic investigation comes down to how data moves through a network. When a browser requests a page, dozens of protocols and devices cooperate to deliver it. If you understand each step, you can spot where something was manipulated, where a misconfiguration opened a hole, or where traffic was intercepted.
-
-The question behind this entire lab is: **how does a website request reach its destination?** To answer it we need to understand addressing, routing, name resolution, and transport, all of which are covered below.
+By the end you will have a working routed network and a concrete, side-by-side demonstration of the difference between HTTP and HTTPS on the wire.
 
 ---
 
-## 2. Concepts and protocols
+## 1. Lab topology
 
-### 2.1 The TCP/IP layer model
-
-The TCP/IP model splits network communication into four layers. Each one has a specific job, and each one points to a different troubleshooting question when things go wrong.
-
-| Layer | Name | What it does | Protocols | When it breaks, ask... |
-|-------|------|-------------|-----------|------------------------|
-| 4 | Application | User-facing services (web pages, name resolution, file transfer) | HTTP, HTTPS, DNS, DHCP, SSH | Is the service responding? |
-| 3 | Transport | End-to-end delivery, reliability, port-based multiplexing | TCP, UDP | Is the connection being established? Are segments arriving? |
-| 2 | Internet | Logical addressing and routing between networks | IPv4, ICMP | Can the packet reach the destination IP? |
-| 1 | Link | Physical addressing and local delivery on the same segment | Ethernet, ARP, Wi-Fi | Is the frame reaching the next device on the wire? |
-
-When your browser requests `http://internalweb.com`, the data passes down through these layers on the sending host, crosses the network, and passes back up through them on the server. Each layer wraps the data with its own header (encapsulation); each receiving layer strips that header off (decapsulation).
-
-### 2.2 Switching and routing
-
-Switches operate at the Link layer. A switch forwards Ethernet frames within a single LAN based on MAC addresses. It learns which MAC is reachable through which port and builds a MAC address table for forwarding decisions. Devices on the same switch (and same VLAN) talk to each other directly.
-
-Routers operate at the Internet layer. A router forwards packets between different IP networks. When a host needs to reach a device on another subnet, it sends the packet to its default gateway, which is the router's interface on that subnet. The router checks the destination IP, looks at its routing table, and sends the packet out the right interface.
-
-One thing worth remembering: the destination IP stays the same throughout the packet's entire journey, but the MAC address changes at every hop. The next-hop MAC gets the frame to the next router; the destination IP tells each router where the packet ultimately needs to go. Different jobs.
-
-### 2.3 IPv4 addressing and subnets
-
-An IPv4 address is a 32-bit number that identifies a host. Combined with a subnet mask, it splits into a network portion and a host portion.
-
-Every subnet in this lab uses a `/24` mask (`255.255.255.0`):
-
-- The first three octets identify the network.
-- The last octet identifies the host.
-- Each `/24` gives 254 usable addresses (`.1` through `.254`; `.0` is the network address, `.255` is broadcast).
-
-### 2.4 ARP (Address Resolution Protocol)
-
-ARP maps an IPv4 address to a MAC address on the local network. Before a host can send a frame to another device on the same subnet, it needs the destination's MAC. If it is not cached, the host broadcasts an ARP request ("Who has 10.10.10.1? Tell 10.10.10.100") and the target replies with its MAC.
-
-ARP only works within a broadcast domain. When the destination is on a different subnet, ARP resolves the MAC of the default gateway, not the final destination.
-
-### 2.5 DHCP (Dynamic Host Configuration Protocol)
-
-DHCP hands out network settings automatically. A DHCP server provides an IP address, subnet mask, default gateway, DNS server address, and a lease duration.
-
-The DHCPv4 exchange follows the DORA sequence:
-
-1. **Discover** -- the client broadcasts looking for DHCP servers.
-2. **Offer** -- a server responds with an available address and settings.
-3. **Request** -- the client broadcasts which offer it accepted.
-4. **Acknowledge** -- the server confirms the lease.
-
-DHCP uses UDP port 67 (server) and 68 (client). In this lab we assign everything statically, but DHCP matters because in production most hosts get their settings this way, and a rogue DHCP server is a real attack vector.
-
-### 2.6 DNS (Domain Name System)
-
-DNS translates domain names (like `internalweb.com`) into IP addresses (like `10.10.20.80`). Without it, you would need to memorize IPs for every site.
-
-When a host resolves a name:
-
-1. It checks its local DNS cache.
-2. If the name is not cached, it sends a query (typically UDP port 53) to its configured DNS server.
-3. The DNS server looks up the record and replies with the IP.
-4. The host caches the answer and connects using that IP.
-
-A failed DNS lookup can look like a total outage even when the network and the server are perfectly healthy. That is why DNS is one of the first things to check when troubleshooting.
-
-### 2.7 TCP and UDP
-
-TCP is connection-oriented. Before any data moves, TCP runs a three-way handshake:
-
-1. **SYN** -- the client sends a synchronization request.
-2. **SYN-ACK** -- the server acknowledges and sends its own sync.
-3. **ACK** -- the client acknowledges. The connection is up.
-
-TCP gives reliable, ordered delivery with error checking and flow control. HTTP (port 80) and HTTPS (port 443) both run over TCP.
-
-UDP is connectionless. It fires datagrams without setting up a connection first, with no guarantee of delivery or ordering. DNS (port 53) and DHCP (ports 67/68) typically use UDP because these are short exchanges where speed matters more than guaranteed delivery.
-
-One thing to keep in mind: a port number identifies a service on a host, but it does not prove what application is actually using that port. Any program can listen on any port. In security, this matters because malware can bind to well-known ports to blend in with normal traffic.
-
-### 2.8 Common services and ports
-
-| Service | Protocol and port |
-|---------|-------------------|
-| DNS | UDP/TCP 53 |
-| DHCP | UDP 67 (server), UDP 68 (client) |
-| HTTP | TCP 80 |
-| HTTPS | TCP/UDP 443 |
-| SSH | TCP 22 |
-| RDP | TCP/UDP 3389 |
-
----
-
-## 3. Lab topology
-
-### 3.1 Network diagram
+### 1.1 Network diagram
 
 ![Network Topology](images/topology.png)
 
 The network has three internal subnets (Users, Servers, Guests), each on its own switch and connected to the central router, Router1. A second router, Internet-GW, connects Router1 to an external network where ExternalServer sits, simulating a host outside the organization.
 
-### 3.2 Addressing table
+### 1.2 Addressing table
 
 **Internal subnets:**
 
@@ -162,7 +64,7 @@ The network has three internal subnets (Users, Servers, Guests), each on its own
 
 ---
 
-## 4. Lab walkthrough
+## 2. Lab walkthrough
 
 ### Phase 1 -- Building the topology
 
@@ -526,7 +428,7 @@ This test is interesting because it validates two things at once: DNS resolution
 
 ---
 
-## 5. Troubleshooting checklist
+## 3. Troubleshooting checklist
 
 If something fails, work through these checks in order. If a lower-level check fails, everything above it will fail too.
 
@@ -546,17 +448,17 @@ If something fails, work through these checks in order. If a lower-level check f
 ---
 
 
-### Phase 12 -- Why HTTP is a problem (packet interception)
+## 4. Why HTTP is a problem: packet interception
  
 Everything up to this point works over HTTP, which means every request and response travels in plaintext. Anyone positioned on the same network segment can read it. This phase demonstrates the problem two ways: inside Packet Tracer using Simulation Mode, and on a real machine using Wireshark.
  
-#### 12.1 What "plaintext" actually means
+### 4.1 What "plaintext" actually means
  
 When PC0 browses `http://internalweb.com`, the HTTP GET request, the server's response, and any form data the user submits all travel as readable text inside TCP segments. There is no encryption. A switch forwards frames only to the correct port, which limits casual eavesdropping on a switched network, but an attacker with access to the wire, a span/mirror port, ARP poisoning, or a position on the same wifi segment can capture and read everything.
  
 HTTPS wraps that same HTTP conversation inside a TLS tunnel. The TCP segments still cross the network, but their payload is encrypted. An interceptor sees the TLS handshake and ciphertext, nothing more.
 
-#### 12.2 Inspecting HTTP packets in Packet Tracer (Simulation Mode)
+### 4.2 Inspecting HTTP packets in Packet Tracer (Simulation Mode)
  
 Packet Tracer has a built-in packet inspector. It does not use Wireshark; instead, it pauses the network and lets you step through each packet one at a time.
  
@@ -566,11 +468,10 @@ Packet Tracer has a built-in packet inspector. It does not use Wireshark; instea
 4. Back in the Simulation panel, click **Capture / Forward** to step through each event. You will see DNS packets first (the name resolution), then TCP handshake packets (SYN, SYN-ACK, ACK), then the HTTP packets.
 5. Click on any HTTP packet in the event list. A window opens showing the packet at each OSI layer.
 6. Expand the Layer 7 (Application) section. The HTTP GET request and the server's HTML response are fully readable.
+
 This is the equivalent of what an attacker sees when intercepting HTTP traffic: the full URL, headers, and body content, all in the clear.
- 
-![Simulation Mode HTTP packet inspection](images/sim-mode-http.png)
- 
-#### 12.3 Intercepting real HTTP traffic with Wireshark
+
+### 4.3 Intercepting real HTTP traffic with Wireshark
  
 Packet Tracer's virtual network is self-contained. Its packets never touch your host machine's network interfaces, so Wireshark on your computer cannot see them. To demonstrate interception with Wireshark, we use real HTTP traffic against a public test endpoint.
  
@@ -632,10 +533,20 @@ Note: the filter `tls.request.method == "POST"` does not exist and Wireshark wil
  
 You will see the TLS handshake (ClientHello, ServerHello, certificate exchange) and then Application Data packets. Follow the TCP stream for these packets and you get unreadable ciphertext. The username and password are in there somewhere, but they are encrypted. No amount of filtering will extract them.
  
-#### 12.4 The real-world scenario
+### 4.4 The real-world scenario
  
 The comparison above is exactly what makes open wifi networks dangerous. The attack is called **passive sniffing**: an attacker on the same network puts their adapter into promiscuous mode (capturing all traffic on the segment, not just packets addressed to their MAC), opens Wireshark, and filters for HTTP. Every plaintext request from anyone on that network is readable, including login forms, session cookies, and personal data.
  
 A more aggressive variant is the **evil twin** attack: the attacker creates a wifi hotspot with the same name as a legitimate one, often with a stronger signal. People connect to it by mistake, and all their traffic routes through the attacker's machine.
  
 HTTPS does not hide *that* a connection happened (the attacker can still see you connected to `httpbin.org`), but it makes the content unreadable. That is why browsers now warn you when a site uses plain HTTP, and why every login page, payment form, and API endpoint should use HTTPS.
+
+---
+
+## Conclusion
+
+Starting from empty routers, this lab produced a working multi-subnet network: addressing on every host, three internal subnets routed through a central router, a second router and static routes reaching an external network in both directions, DNS resolving `internalweb.com`, and HTTP serving the page, confirmed by opening the site by name from a browser. The troubleshooting checklist maps each possible failure to the layer responsible for it.
+
+The final section turned the same setup into a security lesson: captured in Simulation Mode and in Wireshark, plain HTTP exposes its full contents, including a submitted password, while the identical request over HTTPS is just ciphertext. That contrast is the bridge from "the network works" to "the network can be attacked," and it sets up everything that follows in the other topics: servers and hardening, finding and scoring weaknesses, exploiting them, and finally detecting the attack.
+
+To extend this lab, try adding a second web server and load-balancing by DNS, segmenting the guest subnet off from the servers with an access control list, or replacing the static routes with a dynamic routing protocol and watching the routing tables converge.
