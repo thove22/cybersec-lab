@@ -23,11 +23,35 @@ The question behind this entire lab is: **how does a website request reach its d
 
 ---
 
-## 2. Concepts and protocols
+## 2. Two models for one conversation
 
-### 2.1 The TCP/IP layer model
+Two hosts that have never met, built by different vendors and running different operating systems, still exchange a web page without a hitch. That works because both sides follow the same agreed structure instead of one large custom program. The structure is layering: the job of moving data is split into layers, each with one task and a fixed interface to the layer above and below it. A layer only needs to know how to talk to its neighbours, not how the whole stack works.
 
-The TCP/IP model splits network communication into four layers. Each one has a specific job, and each one points to a different troubleshooting question when things go wrong.
+Layering buys three things:
+
+- **Interoperability.** As long as a device honours the interface, its internals do not matter. A Linux server and a Windows laptop talk because both speak TCP over IP, whoever wrote the code.
+- **Modularity.** One layer can change without disturbing the rest. Moving a laptop from Ethernet to Wi-Fi swaps layers 1 and 2 only; TCP and HTTP above never notice.
+- **A troubleshooting map.** A fault lives at a layer. "I can ping the IP but the page will not load" points above the network layer; "no route to host" points at it. Naming the layer narrows the search.
+
+Two models describe this stack. **OSI** is the seven-layer reference model from ISO, used mostly as shared vocabulary. **TCP/IP** is the four-layer model the internet actually runs on. They describe the same work at different resolutions: OSI splits it more finely, while TCP/IP groups it into the layers implementations really build.
+
+## 2.1 The OSI model
+
+OSI is the reference map. You rarely configure anything "at layer 5," but when someone calls ARP a layer-2 protocol or a firewall a layer-7 firewall, this is the scale they mean. Each layer is designed to hold a conversation with the matching layer on the other host, as if the two had a direct line; the layers underneath just carry it.
+
+| Layer | Name | What it handles | Examples |
+|-------|------|-----------------|----------|
+| 7 | Application | Services the user interacts with | HTTP, DNS, SSH |
+| 6 | Presentation | Data format, encoding, encryption | TLS, JPEG, ASCII |
+| 5 | Session | Opening, maintaining and closing sessions | RPC, NetBIOS |
+| 4 | Transport | End-to-end delivery, ports, reliability | TCP, UDP |
+| 3 | Network | Logical addressing and routing between networks | IP, ICMP |
+| 2 | Data link | Local delivery on one segment, framing, error detection | Ethernet, ARP |
+| 1 | Physical | Raw bits over the medium | cables, Wi-Fi radio |
+
+### 2.2 The TCP/IP layer model
+
+The TCP/IP model splits network communication into four layers. Each layer wraps the data with its own header on the way down (encapsulation) and strips it off on the way up (decapsulation).
 
 | Layer | Name | What it does | Protocols | When it breaks, ask... |
 |-------|------|-------------|-----------|------------------------|
@@ -36,46 +60,109 @@ The TCP/IP model splits network communication into four layers. Each one has a s
 | 2 | Internet | Logical addressing and routing between networks | IPv4, ICMP | Can the packet reach the destination IP? |
 | 1 | Link | Physical addressing and local delivery on the same segment | Ethernet, ARP, Wi-Fi | Is the frame reaching the next device on the wire? |
 
-When your browser requests `http://internalweb.com`, the data passes down through these layers on the sending host, crosses the network, and passes back up through them on the server. Each layer wraps the data with its own header (encapsulation); each receiving layer strips that header off (decapsulation).
+### 2.3 How a message actually uses the layers
 
-### 2.2 Switching and routing
+Nothing skips the stack. Every request, whether a web page, an email, or a single SSH key press, is handed down through the layers on the sender and back up through them on the receiver. Going down, each layer wraps the data in its own header (and sometimes a trailer): this is **encapsulation**. Going up, each layer reads and removes its own header: this is **decapsulation**. The unit of data takes a different name at each step, its **PDU** (protocol data unit), and each layer adds the addressing its job needs.
 
-Switches operate at the Link layer. A switch forwards Ethernet frames within a single LAN based on MAC addresses. It learns which MAC is reachable through which port and builds a MAC address table for forwarding decisions. Devices on the same switch (and same VLAN) talk to each other directly.
+| TCP/IP layer | PDU | Header adds | Addressing used |
+|--------------|-----|-------------|-----------------|
+| Application | Data | the request itself (for example an HTTP GET) | hostname / URL |
+| Transport | Segment (TCP) or Datagram (UDP) | source and destination ports, sequence numbers | port number |
+| Internet | Packet | source and destination IP, TTL | IP address |
+| Link | Frame | source and destination MAC, error check | MAC address |
+| Physical | Bits | none | signal on the medium |
 
-Routers operate at the Internet layer. A router forwards packets between different IP networks. When a host needs to reach a device on another subnet, it sends the packet to its default gateway, which is the router's interface on that subnet. The router checks the destination IP, looks at its routing table, and sends the packet out the right interface.
+Follow one web request down the stack. The browser produces an HTTP GET (data). TCP wraps it with destination port 80 and a sequence number (segment). IP wraps that with the server's address (packet). Ethernet wraps that with the next hop's MAC and a checksum (frame). The network card puts it on the wire as bits. The server unwraps the same layers in reverse until its web service reads the original GET. In effect each layer on the server answers the matching layer on the client: its TCP acknowledges the client's TCP, its IP handles the client's IP, even though only layer 1 physically carries anything.
 
-One thing worth remembering: the destination IP stays the same throughout the packet's entire journey, but the MAC address changes at every hop. The next-hop MAC gets the frame to the next router; the destination IP tells each router where the packet ultimately needs to go. Different jobs.
+This is also why the destination IP stays fixed while the MAC changes at every hop (section 5). The sender sets the IP header once, but the frame around it is stripped and rebuilt by each router, which writes a new destination MAC for the next hop.
 
-### 2.3 IPv4 addressing and subnets
+## 3. IPv4 addressing and subnets
 
-An IPv4 address is a 32-bit number that identifies a host. Combined with a subnet mask, it splits into a network portion and a host portion.
+An IPv4 address is a 32-bit number that identifies a host, written as four decimal octets such as `10.10.20.80`. On its own it is only half an address. A **subnet mask** splits it into a network part and a host part: hosts that share the same network part are on the same subnet and can reach each other directly; anything else has to go through a router.
 
-Every subnet in this lab uses a `/24` mask (`255.255.255.0`):
+A `/24` mask (`255.255.255.0`) is the common case in these labs:
 
 - The first three octets identify the network.
 - The last octet identifies the host.
-- Each `/24` gives 254 usable addresses (`.1` through `.254`; `.0` is the network address, `.255` is broadcast).
+- Each `/24` gives 254 usable addresses (`.1` to `.254`; `.0` is the network address and `.255` is broadcast).
 
-### 2.4 ARP (Address Resolution Protocol)
+### 3.1 Classes, and why they are history
 
-ARP maps an IPv4 address to a MAC address on the local network. Before a host can send a frame to another device on the same subnet, it needs the destination's MAC. If it is not cached, the host broadcasts an ARP request ("Who has 10.10.10.1? Tell 10.10.10.100") and the target replies with its MAC.
+IPv4 originally split the address space into fixed **classes** by first octet. The scheme is worth knowing because it is where default masks and the private ranges come from, and because older documentation still talks this way.
 
-ARP only works within a broadcast domain. When the destination is on a different subnet, ARP resolves the MAC of the default gateway, not the final destination.
+| Class | First octet | Default mask | Purpose |
+|-------|-------------|--------------|---------|
+| A | 1-126 | /8 | Very large networks |
+| B | 128-191 | /16 | Medium networks |
+| C | 192-223 | /24 | Small networks |
+| D | 224-239 | n/a | Multicast |
+| E | 240-255 | n/a | Reserved, experimental |
 
-### 2.5 DHCP (Dynamic Host Configuration Protocol)
+(`127.x.x.x` is reserved for loopback, which is why it is missing from class A.)
 
-DHCP hands out network settings automatically. A DHCP server provides an IP address, subnet mask, default gateway, DNS server address, and a lease duration.
+The fixed sizes wasted enormous blocks of addresses, so in 1993 classful allocation was replaced by **CIDR** (Classless Inter-Domain Routing). CIDR drops the link between the first octet and the mask: the mask can be any length, written as `/n`, and that is what decides where the network part ends. Treat classes as the origin story and CIDR with subnet masks as how addressing actually works today.
 
-The DHCPv4 exchange follows the DORA sequence:
+### 3.2 Public and private addresses
 
-1. **Discover** -- the client broadcasts looking for DHCP servers.
-2. **Offer** -- a server responds with an available address and settings.
-3. **Request** -- the client broadcasts which offer it accepted.
+Most addresses are **public**, routable across the internet, and globally unique. Three ranges are set aside as **private** and are never routed on the public internet:
+
+| Range | CIDR |
+|-------|------|
+| 10.0.0.0 - 10.255.255.255 | 10.0.0.0/8 |
+| 172.16.0.0 - 172.31.255.255 | 172.16.0.0/12 |
+| 192.168.0.0 - 192.168.255.255 | 192.168.0.0/16 |
+
+Home and office networks use these internally, which is why `192.168.x.x` looks familiar. Because they cannot cross the internet on their own, they rely on NAT.
+
+### 3.3 NAT (Network Address Translation)
+
+NAT lets many private hosts share one public address. The gateway rewrites the private source address on outbound packets to its own public address, remembers the mapping, and reverses it when the reply comes back, so answers reach the right internal host. It is the reason a whole household of private addresses can browse through a single public IP.
+
+NAT hides internal addressing from the outside, which has a side effect of obscuring the internal layout, but it is not a firewall and should not be relied on as one. It controls addressing, not what traffic is allowed.
+
+---
+
+## 4. MAC addresses and the local segment
+
+Where an IP address is logical and can change, a **MAC address** is the hardware address burned into a network card. It is 48 bits, written as 12 hex digits such as `00:1A:2B:3C:4D:5E`. The first half identifies the vendor; the card holds the address in ROM and loads it into memory at boot.
+
+MAC addresses matter only within one segment. On a LAN, devices exchange **frames** (the layer-2 unit), and the destination MAC is what picks out the receiving card. This is the division of labour to keep straight:
+
+- The **destination IP** is the final target and stays the same for the whole journey.
+- The **destination MAC** is only ever the next device on the wire, and it is rewritten at every router hop.
+
+A MAC is meant to be unique per card, but it can be changed in software. That is why MAC-based access control is weak on its own: an attacker on the segment can read the frames going by and spoof an allowed address.
+
+---
+
+### 5. Switching and routing
+
+Switches work at the data-link layer. A switch forwards frames within a single LAN by MAC address, learning which address sits behind which port and building a table from what it sees. Devices on the same switch and VLAN talk directly.
+
+Routers work at the network layer and forward packets between different IP networks. When a host needs to reach another subnet, it sends the packet to its **default gateway**, the router's interface on the local subnet. The router reads the destination IP, consults its routing table, and sends the packet out the correct interface toward the next hop. This is the mechanism behind the IP-versus-MAC split in the previous section: routing decisions use the IP, while each individual hop is delivered by MAC.
+
+## 6. The helper protocols: ARP, DHCP and DNS
+
+Three protocols fill in the information a host needs before and during a request.
+
+### 6.1 ARP (Address Resolution Protocol)
+
+ARP maps an IPv4 address to a MAC address on the local network. Before sending a frame to another device on the same subnet, a host needs that device's MAC. If it is not cached, the host broadcasts a request ("Who has 10.10.10.1?") and the owner replies with its MAC.
+
+ARP only reaches within a broadcast domain. When the destination is on another subnet, ARP resolves the MAC of the default gateway, not the final destination. There is no authentication in ARP, so a host on the segment can answer for an address that is not its own and quietly sit in the middle of a conversation (ARP spoofing).
+
+### 6.2 DHCP (Dynamic Host Configuration Protocol)
+
+DHCP hands out network settings automatically: an IP address, subnet mask, default gateway, DNS server, and a lease time. The exchange follows the DORA sequence:
+
+1. **Discover** -- the client broadcasts, looking for DHCP servers.
+2. **Offer** -- a server replies with an available address and settings.
+3. **Request** -- the client broadcasts which offer it is taking.
 4. **Acknowledge** -- the server confirms the lease.
 
-DHCP uses UDP port 67 (server) and 68 (client). In this lab we assign everything statically, but DHCP matters because in production most hosts get their settings this way, and a rogue DHCP server is a real attack vector.
+It runs over UDP, server on port 67 and client on port 68. These labs assign addresses statically, but in production most hosts get their settings this way, and a rogue DHCP server that answers first can hand out a gateway or DNS server of the attacker's choosing.
 
-### 2.6 DNS (Domain Name System)
+### 6.3 DNS (Domain Name System)
 
 DNS translates domain names (like `internalweb.com`) into IP addresses (like `10.10.20.80`). Without it, you would need to memorize IPs for every site.
 
@@ -88,32 +175,45 @@ When a host resolves a name:
 
 A failed DNS lookup can look like a total outage even when the network and the server are perfectly healthy. That is why DNS is one of the first things to check when troubleshooting.
 
-### 2.7 TCP and UDP
+### 7 TCP, UDP and the three-way handshake
 
-TCP is connection-oriented. Before any data moves, TCP runs a three-way handshake:
+The transport layer has two protocols, and the choice between them is a trade between reliability and speed.
 
-1. **SYN** -- the client sends a synchronization request.
-2. **SYN-ACK** -- the server acknowledges and sends its own sync.
-3. **ACK** -- the client acknowledges. The connection is up.
+**TCP** is connection-oriented. Before any data moves, both sides agree to talk with a three-way handshake:
 
-TCP gives reliable, ordered delivery with error checking and flow control. HTTP (port 80) and HTTPS (port 443) both run over TCP.
+1. **SYN** -- the client asks to open a connection.
+2. **SYN-ACK** -- the server acknowledges and sends its own request.
+3. **ACK** -- the client acknowledges, and the connection is up.
 
-UDP is connectionless. It fires datagrams without setting up a connection first, with no guarantee of delivery or ordering. DNS (port 53) and DHCP (ports 67/68) typically use UDP because these are short exchanges where speed matters more than guaranteed delivery.
+![The TCP three-way handshake](images/three-way-handshake.svg)
 
-One thing to keep in mind: a port number identifies a service on a host, but it does not prove what application is actually using that port. Any program can listen on any port. In security, this matters because malware can bind to well-known ports to blend in with normal traffic.
+After that, TCP gives ordered, error-checked delivery with flow control. HTTP (port 80) and HTTPS (port 443) both run on it.
 
-### 2.8 Common services and ports
+**UDP** is connectionless. It sends datagrams with no handshake and no guarantee of delivery or order. That is the right trade for short exchanges and for live traffic such as online games or voice, where a late packet is worth less than a fast one and the application can absorb a little loss. DNS and DHCP use it for the same reason.
 
-| Service | Protocol and port |
-|---------|-------------------|
-| DNS | UDP/TCP 53 |
-| DHCP | UDP 67 (server), UDP 68 (client) |
-| HTTP | TCP 80 |
-| HTTPS | TCP/UDP 443 |
-| SSH | TCP 22 |
-| RDP | TCP/UDP 3389 |
+One caution: a port number names a service by convention, not by proof. Any program can listen on any port, so malware can bind to a well-known port to blend into normal traffic. The port is a hint, not an identification.
 
 ---
+
+## 8. Common services and ports
+
+| Service | Transport | Port | Notes |
+|---------|-----------|------|-------|
+| FTP | TCP | 20, 21 | File transfer; 21 control, 20 data. Plaintext. |
+| SSH | TCP | 22 | Encrypted remote shell and file transfer. |
+| Telnet | TCP | 23 | Remote shell, plaintext. Replaced by SSH. |
+| SMTP | TCP | 25 | Sending mail. |
+| DNS | UDP/TCP | 53 | Name resolution. |
+| TFTP | UDP | 69 | Minimal file transfer, no authentication. |
+| HTTP | TCP | 80 | Web, plaintext. |
+| POP3 | TCP | 110 | Retrieving mail. |
+| IMAP | TCP | 143 | Retrieving mail, server-side folders. |
+| HTTPS | TCP | 443 | Web over TLS. |
+| SMB | TCP | 445 | Windows file and printer sharing (legacy NetBIOS on 139). |
+| SNMP | UDP | 161, 162 | Device monitoring (161) and traps (162). |
+| RDP | TCP | 3389 | Remote desktop. |
+
+Several of these (Telnet, FTP, HTTP, TFTP, older SNMP) carry everything in the clear, so anyone on the path can read it. Their encrypted replacements (SSH, SFTP, HTTPS) exist for exactly that reason, which is the problem the lab demonstrates on a live capture.
 
 ## Wrapping up
 
