@@ -7,7 +7,7 @@
 | OS | Linux (Debian 10) |
 | Target IP | 192.168.56.42 |
 | Date | 2026-12-30 |
-| Tags | Anonymous FTP, Steganography, WordPress Hacking, Theme reverse shell, Lateral movement, GTFOBins, Privilege escalation |
+| Tags |Anonymous FTP, Steganography, WordPress Hacking, Theme reverse shell, SSH Lateral movement,Nmap Privilege escalation |
 
 ## Summary
 
