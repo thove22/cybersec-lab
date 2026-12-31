@@ -7,6 +7,7 @@
 | OS | Linux (Red Hat) |
 | Target IP | 192.168.56.173 |
 | Date | 2026-12-11 |
+| Tags | Samba, Buffer overflow, Metasploit, Bind shell, Password cracking |
 
 ## Summary
 

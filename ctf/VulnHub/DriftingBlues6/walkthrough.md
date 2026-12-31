@@ -8,6 +8,7 @@
 | OS | Linux (Debian) |
 | Target IP | 192.168.56.170 |
 | Date | 2026-12-22 |
+| Tags | Web enumeration, Textpattern, Zip cracking, Reverse shell, Dirty COW, Privilege escalation |
 
 ## Summary
 
